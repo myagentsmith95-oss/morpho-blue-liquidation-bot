@@ -7,11 +7,13 @@ import {
   ChainAddresses,
   getChainAddresses,
   type IMarketParams,
+  type Market,
   MarketUtils,
   PreLiquidationPosition,
 } from "@morpho-org/blue-sdk";
 import { executorAbi } from "executooor-viem";
 import {
+  decodeEventLog,
   erc20Abi,
   formatUnits,
   getAddress,
@@ -33,6 +35,8 @@ import {
   writeContract,
 } from "viem/actions";
 
+import { morphoBlueAbi } from "./abis/morpho/morphoBlue.js";
+import type { HeadContext, ShadowEvent } from "./shadow/types.js";
 import {
   MarketsFetchingCooldownMechanism,
   PositionLiquidationCooldownMechanism,
@@ -58,6 +62,17 @@ export interface LiquidationBotInputs {
   positionLiquidationCooldownMechanism?: PositionLiquidationCooldownMechanism;
   marketsFetchingCooldownMechanism: MarketsFetchingCooldownMechanism;
   flashbotAccount?: LocalAccount;
+  shadowMode?: boolean;
+  onShadowEvent?: (event: ShadowEvent) => void;
+}
+
+interface HandleTxContext {
+  head?: HeadContext;
+  marketId: Hex;
+  borrower: Address;
+  seized: bigint;
+  venue: string | null;
+  market?: Market;
 }
 
 export class LiquidationBot {
@@ -78,6 +93,8 @@ export class LiquidationBot {
   private flashbotAccount?: LocalAccount;
   private coveredMarkets: Hex[];
   private alwaysRealizeBadDebt: boolean;
+  private shadowMode: boolean;
+  private onShadowEvent?: (event: ShadowEvent) => void;
 
   constructor(inputs: LiquidationBotInputs) {
     this.logTag = inputs.logTag;
@@ -97,21 +114,23 @@ export class LiquidationBot {
     this.flashbotAccount = inputs.flashbotAccount;
     this.coveredMarkets = [];
     this.alwaysRealizeBadDebt = inputs.alwaysRealizeBadDebt;
+    this.shadowMode = inputs.shadowMode ?? false;
+    this.onShadowEvent = inputs.onShadowEvent;
   }
 
-  async run() {
+  async run(head?: HeadContext) {
     await this.fetchMarkets();
 
     const { liquidatablePositions, preLiquidatablePositions } =
       await this.dataProvider.fetchLiquidatablePositions(this.client, this.coveredMarkets);
 
     await Promise.all([
-      ...liquidatablePositions.map((position) => this.liquidate(position)),
-      ...preLiquidatablePositions.map((position) => this.preLiquidate(position)),
+      ...liquidatablePositions.map((position) => this.liquidate(position, head)),
+      ...preLiquidatablePositions.map((position) => this.preLiquidate(position, head)),
     ]);
   }
 
-  private async liquidate(position: AccrualPosition) {
+  private async liquidate(position: AccrualPosition, head?: HeadContext) {
     const marketParams = position.market.params;
     const seizableCollateral = position.seizableCollateral ?? 0n;
     const badDebtPosition = seizableCollateral === position.collateral;
@@ -122,14 +141,12 @@ export class LiquidationBot {
 
     const encoder = new LiquidationEncoder(executorAddress, client);
 
-    if (
-      !(await this.convertCollateralToLoan(
-        marketParams,
-        this.decreaseSeizableCollateral(seizableCollateral, badDebtPosition),
-        encoder,
-      ))
-    )
-      return;
+    const conversion = await this.convertCollateralToLoan(
+      marketParams,
+      this.decreaseSeizableCollateral(seizableCollateral, badDebtPosition),
+      encoder,
+    );
+    if (!conversion.converted) return;
 
     encoder.erc20Approve(marketParams.loanToken, this.chainAddresses.morpho, maxUint256);
 
@@ -152,16 +169,21 @@ export class LiquidationBot {
     const calls = encoder.flush();
 
     try {
-      const success = await this.handleTx(encoder, calls, marketParams, badDebtPosition);
+      const marketId = MarketUtils.getMarketId(marketParams);
+      const success = await this.handleTx(encoder, calls, marketParams, badDebtPosition, {
+        head,
+        marketId,
+        borrower: position.user,
+        seized: seizableCollateral,
+        venue: conversion.venues.length > 0 ? conversion.venues.join("+") : null,
+        market: position.market,
+      });
 
-      if (success)
-        console.log(
-          `${this.logTag}Liquidated ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
-        );
-      else
-        console.log(
-          `${this.logTag}ℹ️ Skipped ${position.user} on ${MarketUtils.getMarketId(marketParams)} (not profitable)`,
-        );
+      if (!this.shadowMode) {
+        if (success) console.log(`${this.logTag}Liquidated ${position.user} on ${marketId}`);
+        else
+          console.log(`${this.logTag}ℹ️ Skipped ${position.user} on ${marketId} (not profitable)`);
+      }
     } catch (error) {
       console.error(
         `${this.logTag}Failed to liquidate ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
@@ -170,7 +192,7 @@ export class LiquidationBot {
     }
   }
 
-  private async preLiquidate(position: PreLiquidationPosition) {
+  private async preLiquidate(position: PreLiquidationPosition, head?: HeadContext) {
     const marketParams = position.market.params;
     const seizableCollateral = this.decreaseSeizableCollateral(
       position.seizableCollateral ?? 0n,
@@ -183,7 +205,12 @@ export class LiquidationBot {
 
     const encoder = new LiquidationEncoder(executorAddress, client);
 
-    if (!(await this.convertCollateralToLoan(marketParams, seizableCollateral, encoder))) return;
+    const conversion = await this.convertCollateralToLoan(
+      marketParams,
+      seizableCollateral,
+      encoder,
+    );
+    if (!conversion.converted) return;
 
     encoder.erc20Approve(marketParams.loanToken, position.preLiquidation, maxUint256);
 
@@ -199,16 +226,21 @@ export class LiquidationBot {
     const calls = encoder.flush();
 
     try {
-      const success = await this.handleTx(encoder, calls, marketParams, false);
+      const marketId = MarketUtils.getMarketId(marketParams);
+      const success = await this.handleTx(encoder, calls, marketParams, false, {
+        head,
+        marketId,
+        borrower: position.user,
+        seized: seizableCollateral,
+        venue: conversion.venues.length > 0 ? conversion.venues.join("+") : null,
+        market: position.market,
+      });
 
-      if (success)
-        console.log(
-          `${this.logTag}Pre-liquidated ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
-        );
-      else
-        console.log(
-          `${this.logTag}ℹ️ Skipped ${position.user} on ${MarketUtils.getMarketId(marketParams)} (not profitable)`,
-        );
+      if (!this.shadowMode) {
+        if (success) console.log(`${this.logTag}Pre-liquidated ${position.user} on ${marketId}`);
+        else
+          console.log(`${this.logTag}ℹ️ Skipped ${position.user} on ${marketId} (not profitable)`);
+      }
     } catch (error) {
       console.error(
         `${this.logTag}Failed to pre-liquidate ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
@@ -222,6 +254,7 @@ export class LiquidationBot {
     calls: Hex[],
     marketParams: IMarketParams,
     badDebtPosition: boolean,
+    context: HandleTxContext,
   ) {
     const functionData = {
       abi: executorAbi,
@@ -229,7 +262,8 @@ export class LiquidationBot {
       args: [calls],
     } as const;
 
-    const [{ results }, gasPrice] = await Promise.all([
+    const decisionAt = new Date().toISOString();
+    const [{ results, block }, gasPrice] = await Promise.all([
       simulateCalls(this.client, {
         account: this.client.account.address,
         calls: [
@@ -250,27 +284,65 @@ export class LiquidationBot {
       }),
       getGasPrice(this.client),
     ]);
+    const simDoneAt = new Date().toISOString();
 
-    if (results[1].status !== "success") {
-      console.warn(`${this.logTag}Transaction failed in simulation: ${results[1].error}`);
-      return;
+    const simResult = results[1];
+    const simOk = simResult.status === "success";
+    const simError = simOk
+      ? null
+      : simResult.error instanceof Error
+        ? simResult.error.message
+        : String(simResult.error);
+    const repaid = this.extractRepaidAssets(simResult.logs, context);
+    const headAt = context.head?.headAt ?? decisionAt;
+    const blockNumber = context.head?.blockNumber ?? block.number ?? 0n;
+
+    const emitShadow = (estBonusUsd: string | null) => {
+      if (!this.shadowMode) return;
+      this.emitShadowEvent({
+        ts: new Date().toISOString(),
+        blockNumber: blockNumber.toString(),
+        chainId: this.chainId,
+        marketId: context.marketId,
+        borrower: context.borrower,
+        seized: context.seized.toString(),
+        repaid: repaid.toString(),
+        estBonusUsd,
+        venue: context.venue,
+        gasUsed: simResult.gasUsed.toString(),
+        simOk,
+        simError,
+        headAt,
+        decisionAt,
+        simDoneAt,
+      });
+    };
+
+    if (!simOk) {
+      console.warn(`${this.logTag}Transaction failed in simulation: ${simError}`);
+      emitShadow(null);
+      return false;
     }
 
-    if (
-      !(await this.checkProfit(
-        marketParams.loanToken,
-        {
-          beforeTx: results[0].result,
-          afterTx: results[2].result,
-        },
-        {
-          used: results[1].gasUsed,
-          price: gasPrice,
-        },
-        badDebtPosition,
-      ))
-    )
-      return false;
+    const profitResult = await this.evaluateProfit(
+      marketParams.loanToken,
+      {
+        beforeTx: results[0].result,
+        afterTx: results[2].result,
+      },
+      {
+        used: simResult.gasUsed,
+        price: gasPrice,
+      },
+      badDebtPosition,
+    );
+
+    if (this.shadowMode) {
+      emitShadow(profitResult.profitUsd === undefined ? null : String(profitResult.profitUsd));
+      return profitResult.profitable;
+    }
+
+    if (!profitResult.profitable) return false;
 
     // TX EXECUTION
 
@@ -299,26 +371,79 @@ export class LiquidationBot {
     marketParams: IMarketParams,
     seizableCollateral: bigint,
     encoder: LiquidationEncoder,
-  ) {
+  ): Promise<{ converted: boolean; venues: string[] }> {
     let toConvert = {
       src: getAddress(marketParams.collateralToken),
       dst: getAddress(marketParams.loanToken),
       srcAmount: seizableCollateral,
     };
+    const venues: string[] = [];
 
     for (const venue of this.liquidityVenues) {
       try {
-        if (await venue.supportsRoute(encoder, toConvert.src, toConvert.dst))
+        if (await venue.supportsRoute(encoder, toConvert.src, toConvert.dst)) {
           toConvert = await venue.convert(encoder, toConvert);
+          venues.push(venue.constructor?.name || "unknown");
+        }
       } catch (error) {
         console.error(`${this.logTag}Error converting ${toConvert.src} to ${toConvert.dst}`, error);
         continue;
       }
 
-      if (toConvert.src === toConvert.dst) return true;
+      if (toConvert.src === toConvert.dst) return { converted: true, venues };
     }
 
-    return false;
+    return { converted: false, venues };
+  }
+
+  private extractRepaidAssets(
+    logs:
+      | readonly {
+          address: Address;
+          data: Hex;
+          topics: readonly Hex[];
+        }[]
+      | undefined,
+    context: HandleTxContext,
+  ): bigint {
+    if (logs) {
+      for (const log of logs) {
+        if (log.address.toLowerCase() !== this.chainAddresses.morpho.toLowerCase()) continue;
+        try {
+          const decoded = decodeEventLog({
+            abi: morphoBlueAbi,
+            eventName: "Liquidate",
+            data: log.data,
+            topics: [...log.topics] as [Hex, ...Hex[]],
+          });
+          if (decoded.eventName === "Liquidate") return decoded.args.repaidAssets;
+        } catch {
+          // Ignore unrelated or undecodable logs.
+        }
+      }
+    }
+
+    try {
+      if (context.market) {
+        const repaidShares = context.market.getLiquidationRepaidShares(context.seized);
+        if (repaidShares !== undefined) {
+          return context.market.toBorrowAssets(repaidShares, "Up");
+        }
+      }
+    } catch {
+      // Fall back to zero if the market snapshot cannot be used.
+    }
+
+    return 0n;
+  }
+
+  private emitShadowEvent(event: ShadowEvent) {
+    if (!this.onShadowEvent) return;
+    try {
+      this.onShadowEvent(event);
+    } catch (error) {
+      console.error(`${this.logTag}Shadow event callback failed:`, error);
+    }
   }
 
   private async price(asset: Address, amount: bigint, pricers: Pricer[]) {
@@ -343,7 +468,7 @@ export class LiquidationBot {
     return parseFloat(formatUnits(amount, decimals)) * price;
   }
 
-  private async checkProfit(
+  private async evaluateProfit(
     loanAsset: Address,
     loanAssetBalance: {
       beforeTx: bigint | undefined;
@@ -354,27 +479,31 @@ export class LiquidationBot {
       price: bigint;
     },
     badDebtPosition: boolean,
-  ) {
-    if (this.alwaysRealizeBadDebt && badDebtPosition) return true;
-    if (this.pricers === undefined || this.pricers.length === 0) return true;
+  ): Promise<{ profitable: boolean; profitUsd?: number }> {
+    const forcedBadDebt = this.alwaysRealizeBadDebt && badDebtPosition;
 
-    if (loanAssetBalance.beforeTx === undefined || loanAssetBalance.afterTx === undefined)
-      return false;
+    if (this.pricers === undefined || this.pricers.length === 0) {
+      return { profitable: true };
+    }
+
+    if (loanAssetBalance.beforeTx === undefined || loanAssetBalance.afterTx === undefined) {
+      return { profitable: forcedBadDebt };
+    }
 
     const loanAssetProfit = loanAssetBalance.afterTx - loanAssetBalance.beforeTx;
-
-    if (loanAssetProfit <= 0n) return false;
+    if (loanAssetProfit <= 0n) return { profitable: forcedBadDebt };
 
     const [loanAssetProfitUsd, gasUsedUsd] = await Promise.all([
       this.price(loanAsset, loanAssetProfit, this.pricers),
       this.price(this.wNative, gas.used * gas.price, this.pricers),
     ]);
 
-    if (loanAssetProfitUsd === undefined || gasUsedUsd === undefined) return false;
+    if (loanAssetProfitUsd === undefined || gasUsedUsd === undefined) {
+      return { profitable: forcedBadDebt };
+    }
 
     const profitUsd = loanAssetProfitUsd - gasUsedUsd;
-
-    return profitUsd > 0;
+    return { profitable: forcedBadDebt || profitUsd > 0, profitUsd };
   }
 
   private decreaseSeizableCollateral(seizableCollateral: bigint, badDebtPosition: boolean) {

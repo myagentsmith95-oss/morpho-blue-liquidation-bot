@@ -13,12 +13,23 @@ import { privateKeyToAccount } from "viem/accounts";
 import { watchBlocks } from "viem/actions";
 
 import { LiquidationBot, type LiquidationBotInputs } from "./bot";
+import { startHeadWatcher } from "./headWatcher";
+import type { HeadContext, ShadowEvent } from "./shadow/types";
 import {
   MarketsFetchingCooldownMechanism,
   PositionLiquidationCooldownMechanism,
 } from "./utils/cooldownMechanisms";
 
-export const launchBot = (config: ChainConfig, dataProvider: DataProvider) => {
+export interface LaunchBotOptions {
+  shadowMode?: boolean;
+  onShadowEvent?: (event: ShadowEvent) => void;
+}
+
+export const launchBot = (
+  config: ChainConfig,
+  dataProvider: DataProvider,
+  options: LaunchBotOptions = {},
+) => {
   const logTag = `[${config.chain.name} client]: `;
   console.log(`${logTag}Starting up`);
 
@@ -78,6 +89,8 @@ export const launchBot = (config: ChainConfig, dataProvider: DataProvider) => {
     positionLiquidationCooldownMechanism,
     flashbotAccount,
     alwaysRealizeBadDebt: ALWAYS_REALIZE_BAD_DEBT,
+    shadowMode: options.shadowMode,
+    onShadowEvent: options.onShadowEvent,
   };
 
   const bot = new LiquidationBot(inputs);
@@ -85,26 +98,44 @@ export const launchBot = (config: ChainConfig, dataProvider: DataProvider) => {
   const blockInterval = config.blockInterval ?? 1;
   let count = 0;
 
-  const startWatching = () => {
-    watchBlocks(client, {
-      onBlock: () => {
-        if (count % blockInterval === 0) {
-          bot.run().catch((e) => {
-            console.error(`${logTag} uncaught error in bot.run():`, e);
-          });
-        }
-        count++;
-      },
-      onError: (error) => {
-        const retryDelay = config.watchBlocksRetryDelayMs ?? 5_000;
-        console.error(
-          `${logTag} watchBlocks error, restarting watcher in ${retryDelay}ms:`,
-          error,
-        );
-        setTimeout(startWatching, retryDelay);
-      },
-    });
+  const processHead = (head?: HeadContext) => {
+    if (count % blockInterval === 0) {
+      bot.run(head).catch((e: unknown) => {
+        console.error(`${logTag} uncaught error in bot.run():`, e);
+      });
+    }
+    count++;
   };
 
-  startWatching();
+  if (config.headWatcherUrls && config.headWatcherUrls.length > 0) {
+    startHeadWatcher({
+      urls: config.headWatcherUrls,
+      logTag,
+      onHead: (head) => {
+        processHead(head);
+      },
+    });
+  } else {
+    const startWatching = () => {
+      watchBlocks(client, {
+        onBlock: (block) => {
+          processHead({
+            blockNumber: block.number,
+            headAt: new Date().toISOString(),
+            source: "http-poll",
+          });
+        },
+        onError: (error) => {
+          const retryDelay = config.watchBlocksRetryDelayMs ?? 5_000;
+          console.error(
+            `${logTag} watchBlocks error, restarting watcher in ${retryDelay}ms:`,
+            error,
+          );
+          setTimeout(startWatching, retryDelay);
+        },
+      });
+    };
+
+    startWatching();
+  }
 };
