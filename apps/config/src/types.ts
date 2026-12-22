@@ -33,6 +33,7 @@ export interface Options {
   useFlashbots: boolean;
   blockInterval?: number;
   watchBlocksRetryDelayMs?: number;
+  headWatcherUrls?: string[];
 }
 
 export type ChainConfig = Omit<Config, "options"> &

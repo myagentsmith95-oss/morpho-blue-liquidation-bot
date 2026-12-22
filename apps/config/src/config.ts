@@ -144,6 +144,7 @@ export const chainConfigs: Record<number, Config> = {
       pricers: ["defillama", "chainlink", "uniswapV3"],
       liquidationBufferBps: 50,
       useFlashbots: false,
+      headWatcherUrls: ["wss://hyperliquid-rpc.publicnode.com", "wss://hyperliquid.drpc.org"],
     },
   },
   [monad.id]: {
