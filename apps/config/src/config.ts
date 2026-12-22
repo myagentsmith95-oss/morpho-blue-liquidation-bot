@@ -133,7 +133,15 @@ export const chainConfigs: Record<number, Config> = {
         "0x2900ABd73631b2f60747e687095537B673c06A76", // Felix HYPE
       ],
       liquidityVenues: ["liquidSwap", "erc20Wrapper", "erc4626", "uniswapV3"],
-      additionalMarketsWhitelist: [],
+      additionalMarketsWhitelist: [
+        // WHYPE/USDC 77%
+        "0xd7d38220652d19c87099c3b23de9a70a1893620a050c635d1a94bd947c9c59a8",
+        // kHYPE/USDC 77%
+        "0x96c47d3797394dd25e33f814216793a89d2e6edcc54d1dac3ab4c2b2d82a73b9",
+        // UBTC/USDC 77%
+        "0x45af9c72aa97978e143a646498c8922058b7c6f18b6f7b05d7316c8cf7ab942f",
+      ],
+      pricers: ["defillama", "chainlink", "uniswapV3"],
       liquidationBufferBps: 50,
       useFlashbots: false,
     },
