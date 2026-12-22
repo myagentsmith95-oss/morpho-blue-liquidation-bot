@@ -24,4 +24,3 @@ yarn-error.log*
 
 # Tools
 .claude/settings.local.json
-.dockerignore

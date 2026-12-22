@@ -1,0 +1,11 @@
+.git
+.gitignore
+node_modules
+**/node_modules
+.env
+**/.env
+.env*.local
+**/dist
+.cache
+.pnpm-store
+hyperevm-shadow-northflank-task-2026-12-22.md

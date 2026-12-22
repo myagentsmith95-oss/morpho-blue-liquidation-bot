@@ -1,0 +1,30 @@
+FROM node:22-alpine
+
+WORKDIR /app
+
+# Husky hooks are not needed in the image.
+ENV HUSKY=0
+
+RUN corepack enable
+
+# Copy workspace manifests first for better layer caching.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/config/package.json ./apps/config/package.json
+COPY apps/client/package.json ./apps/client/package.json
+COPY apps/data-providers/package.json ./apps/data-providers/package.json
+COPY apps/hyperindex/package.json ./apps/hyperindex/package.json
+COPY apps/liquidity-venues/package.json ./apps/liquidity-venues/package.json
+COPY apps/pricers/package.json ./apps/pricers/package.json
+
+RUN pnpm install --frozen-lockfile
+
+# Copy source after dependency layer.
+COPY . .
+
+RUN pnpm build
+
+EXPOSE 3000
+
+# Runtime secrets are injected by Northflank; .env is generated only in the container.
+# Only the HyperEVM (chain 999) trio plus shadow/chain-filter flags are written.
+CMD ["sh", "-lc", "set -eu; : \"${SHADOW_MODE:?SHADOW_MODE is required}\"; : \"${ONLY_CHAIN_IDS:?ONLY_CHAIN_IDS is required}\"; : \"${RPC_URL_999:?RPC_URL_999 is required}\"; : \"${EXECUTOR_ADDRESS_999:?EXECUTOR_ADDRESS_999 is required}\"; : \"${LIQUIDATION_PRIVATE_KEY_999:?LIQUIDATION_PRIVATE_KEY_999 is required}\"; umask 077; { printf 'SHADOW_MODE=%s\\n' \"$SHADOW_MODE\"; printf 'ONLY_CHAIN_IDS=%s\\n' \"$ONLY_CHAIN_IDS\"; printf 'RPC_URL_999=%s\\n' \"$RPC_URL_999\"; printf 'EXECUTOR_ADDRESS_999=%s\\n' \"$EXECUTOR_ADDRESS_999\"; printf 'LIQUIDATION_PRIVATE_KEY_999=%s\\n' \"$LIQUIDATION_PRIVATE_KEY_999\"; } > .env; exec pnpm exec tsx apps/client/src/script.ts"]
