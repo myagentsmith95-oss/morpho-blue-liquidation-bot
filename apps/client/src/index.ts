@@ -97,12 +97,36 @@ export const launchBot = (
 
   const blockInterval = config.blockInterval ?? 1;
   let count = 0;
+  let running = false;
+  let pendingHead: HeadContext | undefined;
+  let coalescedHeads = 0;
+
+  const runBot = (head?: HeadContext) => {
+    running = true;
+    bot
+      .run(head)
+      .catch((e: unknown) => {
+        console.error(`${logTag} uncaught error in bot.run():`, e);
+      })
+      .finally(() => {
+        running = false;
+        const nextHead = pendingHead;
+        pendingHead = undefined;
+        if (nextHead !== undefined) runBot(nextHead);
+      });
+  };
 
   const processHead = (head?: HeadContext) => {
     if (count % blockInterval === 0) {
-      bot.run(head).catch((e: unknown) => {
-        console.error(`${logTag} uncaught error in bot.run():`, e);
-      });
+      if (running) {
+        if (pendingHead !== undefined) coalescedHeads += 1;
+        pendingHead = head;
+        if (coalescedHeads > 0 && coalescedHeads % 100 === 0) {
+          console.warn(`${logTag}bot.run still busy; coalesced ${coalescedHeads} head(s)`);
+        }
+      } else {
+        runBot(head);
+      }
     }
     count++;
   };
