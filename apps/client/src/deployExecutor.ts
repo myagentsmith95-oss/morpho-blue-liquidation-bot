@@ -1,6 +1,6 @@
 import { chainConfigs } from "@morpho-blue-liquidation-bot/config";
 import dotenv from "dotenv";
-import { createWalletClient, type Hex, http } from "viem";
+import { type Address, createWalletClient, type Hex, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { deploy } from "./utils/deploy-executor.js";
@@ -49,7 +49,9 @@ async function run() {
       account: privateKeyToAccount(privateKey as Hex),
     });
 
-    await deploy(client, privateKeyToAccount(privateKey as Hex).address);
+    const ownerOverride = process.env[`EXECUTOR_OWNER_${id}`];
+    const owner = (ownerOverride ?? privateKeyToAccount(privateKey as Hex).address) as Address;
+    await deploy(client, owner);
   }
 }
 

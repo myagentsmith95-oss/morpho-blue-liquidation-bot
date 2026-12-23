@@ -9,6 +9,11 @@ export class PositionLiquidationCooldownMechanism {
     this.positionReadyAt = {};
   }
 
+  isPositionCoolingDown(marketId: Hex, account: Address) {
+    const readyAt = this.positionReadyAt[marketId]?.[account];
+    return readyAt !== undefined && readyAt > Date.now() / 1000;
+  }
+
   isPositionReady(marketId: Hex, account: Address) {
     if (this.positionReadyAt[marketId] === undefined) {
       this.positionReadyAt[marketId] = {};

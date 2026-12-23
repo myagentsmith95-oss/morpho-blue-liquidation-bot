@@ -10,6 +10,14 @@ export interface LiquidatablePositionsResult {
  * Data providers are used to fetch market and position data.
  * All data providers must implement this interface.
  */
+export interface FetchLiquidatablePositionsOptions {
+  /**
+   * Optional predicate to skip positions before fetching market state via RPC.
+   * Useful for skipping positions that are temporarily on cooldown.
+   */
+  positionFilter?: (marketId: Hex, user: Address) => boolean;
+}
+
 export interface DataProvider {
   /**
    * Optional async initialization (e.g. spinning up an indexer, waiting for backfill).
@@ -28,5 +36,6 @@ export interface DataProvider {
   fetchLiquidatablePositions(
     client: Client<Transport, Chain, Account>,
     marketIds: Hex[],
+    options?: FetchLiquidatablePositionsOptions,
   ): Promise<LiquidatablePositionsResult>;
 }

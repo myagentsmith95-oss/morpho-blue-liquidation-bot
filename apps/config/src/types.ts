@@ -34,6 +34,10 @@ export interface Options {
   blockInterval?: number;
   watchBlocksRetryDelayMs?: number;
   headWatcherUrls?: string[];
+  rpcRateLimit?: {
+    maxRequestsPerSecond: number;
+    burst?: number;
+  };
 }
 
 export type ChainConfig = Omit<Config, "options"> &

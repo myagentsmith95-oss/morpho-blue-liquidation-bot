@@ -19,6 +19,7 @@ import {
   MarketsFetchingCooldownMechanism,
   PositionLiquidationCooldownMechanism,
 } from "./utils/cooldownMechanisms";
+import { createRateLimitedFetch } from "./utils/rateLimitedFetch";
 
 export interface LaunchBotOptions {
   shadowMode?: boolean;
@@ -33,9 +34,13 @@ export const launchBot = (
   const logTag = `[${config.chain.name} client]: `;
   console.log(`${logTag}Starting up`);
 
+  const transport = http(config.rpcUrl, {
+    fetchFn: config.rpcRateLimit ? createRateLimitedFetch(config.rpcRateLimit) : undefined,
+  });
+
   const client = createWalletClient({
     chain: config.chain,
-    transport: http(config.rpcUrl),
+    transport,
     account: privateKeyToAccount(config.liquidationPrivateKey),
   });
 

@@ -122,7 +122,9 @@ export class LiquidationBot {
     await this.fetchMarkets();
 
     const { liquidatablePositions, preLiquidatablePositions } =
-      await this.dataProvider.fetchLiquidatablePositions(this.client, this.coveredMarkets);
+      await this.dataProvider.fetchLiquidatablePositions(this.client, this.coveredMarkets, {
+        positionFilter: (marketId, user) => !this.isOnCooldown(marketId, user),
+      });
 
     await Promise.all([
       ...liquidatablePositions.map((position) => this.liquidate(position, head)),
@@ -382,8 +384,16 @@ export class LiquidationBot {
     for (const venue of this.liquidityVenues) {
       try {
         if (await venue.supportsRoute(encoder, toConvert.src, toConvert.dst)) {
-          toConvert = await venue.convert(encoder, toConvert);
-          venues.push(venue.constructor?.name || "unknown");
+          const previous = toConvert;
+          const next = await venue.convert(encoder, toConvert);
+          if (
+            next.src !== previous.src ||
+            next.dst !== previous.dst ||
+            next.srcAmount !== previous.srcAmount
+          ) {
+            venues.push(venue.constructor?.name || "unknown");
+          }
+          toConvert = next;
         }
       } catch (error) {
         console.error(`${this.logTag}Error converting ${toConvert.src} to ${toConvert.dst}`, error);
@@ -513,6 +523,12 @@ export class LiquidationBot {
       chainConfigs[this.chainId]?.options.liquidationBufferBps ?? DEFAULT_LIQUIDATION_BUFFER_BPS;
 
     return wMulDown(seizableCollateral, WAD - parseUnits(liquidationBufferBps.toString(), 14));
+  }
+
+  private isOnCooldown(marketId: Hex, account: Address) {
+    return (
+      this.positionLiquidationCooldownMechanism?.isPositionCoolingDown(marketId, account) ?? false
+    );
   }
 
   private checkCooldown(marketId: Hex, account: Address) {

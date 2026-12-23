@@ -5,7 +5,11 @@ import { Time } from "@morpho-org/morpho-ts";
 import type { Account, Address, Chain, Client, Hex, Transport } from "viem";
 import { readContract } from "viem/actions";
 
-import type { DataProvider, LiquidatablePositionsResult } from "../dataProvider";
+import type {
+  DataProvider,
+  FetchLiquidatablePositionsOptions,
+  LiquidatablePositionsResult,
+} from "../dataProvider";
 
 import { apiSdk } from "./api/index";
 
@@ -26,6 +30,7 @@ export class MorphoApiDataProvider implements DataProvider {
   async fetchLiquidatablePositions(
     client: Client<Transport, Chain, Account>,
     marketIds: Hex[],
+    options?: FetchLiquidatablePositionsOptions,
   ): Promise<LiquidatablePositionsResult> {
     try {
       const PAGE_SIZE = 100;
@@ -57,18 +62,28 @@ export class MorphoApiDataProvider implements DataProvider {
         }
       }
 
-      const positions = allPositions.filter(
-        (position) =>
-          position.market.uniqueKey !== undefined &&
-          position.market.oracle !== null &&
-          position.state !== null,
-      );
+      const positions = allPositions
+        .filter(
+          (position) =>
+            position.market.uniqueKey !== undefined &&
+            position.market.oracle !== null &&
+            position.state !== null,
+        )
+        .filter((position) =>
+          options?.positionFilter
+            ? options.positionFilter(position.market.uniqueKey, position.user.address)
+            : true,
+        );
 
       if (positions.length === 0)
         return { liquidatablePositions: [], preLiquidatablePositions: [] };
 
+      const marketIdsToFetch = [
+        ...new Set(positions.map((position) => position.market.uniqueKey as Hex)),
+      ];
+
       const marketResults = await Promise.allSettled(
-        [...marketIds].map(async (marketId) => {
+        marketIdsToFetch.map(async (marketId) => {
           const market = await fetchMarket(marketId as MarketId, client, {
             chainId: client.chain.id,
             // Disable `deployless` so that viem multicall aggregates fetches
